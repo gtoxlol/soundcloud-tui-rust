@@ -307,18 +307,6 @@ pub struct MixedSelection {
     pub items: Option<Collection<serde_json::Value>>,
 }
 
-/// Timed track comment from `/tracks/{id}/comments`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct Comment {
-    pub id: u64,
-    #[serde(default)]
-    pub body: String,
-    /// Offset in milliseconds inside the track.
-    pub timestamp: Option<u64>,
-    pub created_at: Option<String>,
-    pub user: Option<User>,
-}
-
 /// Waveform amplitude samples from `track.waveform_url`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WaveformData {

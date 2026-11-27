@@ -150,7 +150,6 @@ pub struct AppConfig {
 
     // UI Preferences
     pub show_waveform: bool,
-    pub show_timed_comments: bool,
     pub show_cover_art: bool,
     pub show_visualizer: bool,
 }
@@ -172,7 +171,6 @@ impl Default for AppConfig {
             browser_bridge_mode: BrowserBridgeMode::Headless,
             auto_close_bridge_on_non_drm: true,
             show_waveform: true,
-            show_timed_comments: true,
             show_cover_art: true,
             show_visualizer: true,
         }

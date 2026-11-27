@@ -3,14 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::sc::models::{Comment, Track, WaveformData};
+use crate::sc::models::{Track, WaveformData};
 
-/// Lightweight bounded in-memory + optional disk cache for waveforms, track metadata, comments, and artwork.
+/// Lightweight bounded in-memory + optional disk cache for waveforms, track metadata, and artwork.
 pub struct AppCache {
     cache_dir: Option<PathBuf>,
     waveforms: Mutex<LruMap<u64, WaveformData>>,
     tracks: Mutex<LruMap<u64, Track>>,
-    comments: Mutex<LruMap<u64, Vec<Comment>>>,
     artwork: Mutex<LruMap<String, Vec<u8>>>,
 }
 
@@ -23,7 +22,6 @@ impl AppCache {
             cache_dir,
             waveforms: Mutex::new(LruMap::new(128)),
             tracks: Mutex::new(LruMap::new(512)),
-            comments: Mutex::new(LruMap::new(64)),
             artwork: Mutex::new(LruMap::new(48)),
         }
     }
@@ -70,19 +68,6 @@ impl AppCache {
     pub fn put_track(&self, track: Track) {
         if let Ok(mut m) = self.tracks.lock() {
             m.insert(track.id, track);
-        }
-    }
-
-    pub fn get_comments(&self, track_id: u64) -> Option<Vec<Comment>> {
-        self.comments
-            .lock()
-            .ok()
-            .and_then(|mut m| m.get(&track_id).cloned())
-    }
-
-    pub fn put_comments(&self, track_id: u64, list: Vec<Comment>) {
-        if let Ok(mut m) = self.comments.lock() {
-            m.insert(track_id, list);
         }
     }
 

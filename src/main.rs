@@ -140,17 +140,21 @@ async fn run_event_loop(
 }
 
 fn handle_key(app: &mut AppState, key: KeyEvent) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+    let normalized = normalize_hotkey_code(key.code);
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(normalized, KeyCode::Char('c') | KeyCode::Char('C'))
+    {
         app.should_quit = true;
         return;
     }
 
     if app.modal.is_some() {
+        // Pass raw key so free-text inputs preserve Cyrillic typing.
         handle_modal_key(app, key);
         return;
     }
 
-    match key.code {
+    match normalized {
         KeyCode::Char('Q') => {
             app.should_quit = true;
         }
@@ -238,9 +242,6 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('l') if app.focus == FocusArea::Main => {
             app.toggle_like_selected_or_current();
         }
-        KeyCode::Char('r') => {
-            app.toggle_repost_selected_or_current();
-        }
         KeyCode::Char('o') => {
             app.open_selected_or_current_in_browser();
         }
@@ -266,19 +267,6 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
                 buffer: String::new(),
                 purpose: InputPurpose::NewPlaylistTitle,
             });
-        }
-        KeyCode::Char('c') => {
-            if let Some(ref tr) = app.current_track {
-                app.modal = Some(ModalState::TextInput {
-                    title: format!("Comment on \"{}\" @ {}", tr.title, crate::app::format_ms(app.position_ms)),
-                    hint: "Type your timed comment and press Enter".into(),
-                    buffer: String::new(),
-                    purpose: InputPurpose::PostComment {
-                        track_id: tr.id,
-                        timestamp_ms: app.position_ms,
-                    },
-                });
-            }
         }
         KeyCode::Char('M') => match app.section {
             Section::Stream => app.load_stream(true),
@@ -698,7 +686,7 @@ fn handle_modal_key(app: &mut AppState, key: KeyEvent) {
     match modal {
         ModalState::Help => {
             if matches!(
-                key.code,
+                normalize_hotkey_code(key.code),
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')
             ) {
                 app.modal = None;
@@ -745,7 +733,7 @@ fn handle_modal_key(app: &mut AppState, key: KeyEvent) {
                 });
             }
         },
-        ModalState::PlaylistPicker { track, mut selected } => match key.code {
+        ModalState::PlaylistPicker { track, mut selected } => match normalize_hotkey_code(key.code) {
             KeyCode::Esc => {
                 app.modal = None;
             }
@@ -777,6 +765,78 @@ fn handle_modal_key(app: &mut AppState, key: KeyEvent) {
             }
         },
     }
+}
+
+/// Maps Russian JCUKEN keyboard characters to their US-QWERTY key positions so single-key
+/// shortcuts work regardless of active OS keyboard layout. Never applied to text input buffers.
+fn normalize_hotkey_code(code: KeyCode) -> KeyCode {
+    let KeyCode::Char(ch) = code else {
+        return code;
+    };
+    let mapped = match ch {
+        'й' => 'q',
+        'ц' => 'w',
+        'у' => 'e',
+        'к' => 'r',
+        'е' => 't',
+        'н' => 'y',
+        'г' => 'u',
+        'ш' => 'i',
+        'щ' => 'o',
+        'з' => 'p',
+        'х' => '[',
+        'ъ' => ']',
+        'ф' => 'a',
+        'ы' => 's',
+        'в' => 'd',
+        'а' => 'f',
+        'п' => 'g',
+        'р' => 'h',
+        'о' => 'j',
+        'л' => 'k',
+        'д' => 'l',
+        'я' => 'z',
+        'ч' => 'x',
+        'с' => 'c',
+        'м' => 'v',
+        'и' => 'b',
+        'т' => 'n',
+        'ь' => 'm',
+        'б' => ',',
+        'ю' => '.',
+        'Й' => 'Q',
+        'Ц' => 'W',
+        'У' => 'E',
+        'К' => 'R',
+        'Е' => 'T',
+        'Н' => 'Y',
+        'Г' => 'U',
+        'Ш' => 'I',
+        'Щ' => 'O',
+        'З' => 'P',
+        'Х' => '{',
+        'Ъ' => '}',
+        'Ф' => 'A',
+        'Ы' => 'S',
+        'В' => 'D',
+        'А' => 'F',
+        'П' => 'G',
+        'Р' => 'H',
+        'О' => 'J',
+        'Л' => 'K',
+        'Д' => 'L',
+        'Я' => 'Z',
+        'Ч' => 'X',
+        'С' => 'C',
+        'М' => 'V',
+        'И' => 'B',
+        'Т' => 'N',
+        'Ь' => 'M',
+        'Б' => '<',
+        'Ю' => '>',
+        other => other,
+    };
+    KeyCode::Char(mapped)
 }
 
 fn submit_input(app: &mut AppState, purpose: InputPurpose, value: String) {
@@ -812,24 +872,6 @@ fn submit_input(app: &mut AppState, purpose: InputPurpose, value: String) {
                         .await
                         .map_err(|e| format!("{e:#}"));
                     let _ = tx.send(AppMsg::PlaylistCreated(res));
-                });
-            }
-        }
-        InputPurpose::PostComment {
-            track_id,
-            timestamp_ms,
-        } => {
-            let body = value.trim().to_string();
-            if !body.is_empty() {
-                let client = app.client.clone();
-                let tx = app.msg_tx.clone();
-                tokio::spawn(async move {
-                    let res = client
-                        .post_comment(track_id, &body, timestamp_ms)
-                        .await
-                        .map(|c| (track_id, c))
-                        .map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(AppMsg::CommentPosted(res));
                 });
             }
         }
@@ -1161,20 +1203,20 @@ mod tests {
         assert!(app.paths.theme_file.exists());
         assert_eq!(app.theme_palette.name, "Warm Studio Charcoal");
 
-        // Switch to Settings -> click Theme preset (row 11) to cycle to Pure Graphite
+        // Switch to Settings -> click Theme preset (row 10) to cycle to Pure Graphite
         app.section = Section::Settings;
         app.sidebar_index = 8;
-        app.settings_sel = 11;
+        app.settings_sel = 10;
         app.activate_setting();
         assert_eq!(app.theme_palette.name, "Pure Graphite");
 
-        // User customizes theme.json and clicks Reload theme JSON (row 12)
+        // User customizes theme.json and clicks Reload theme JSON (row 11)
         std::fs::write(
             &app.paths.theme_file,
             r##"{ "name": "Studio Mint", "accent": "#4cc38a" }"##,
         )
         .unwrap();
-        app.settings_sel = 12;
+        app.settings_sel = 11;
         app.activate_setting();
         assert_eq!(app.theme_palette.name, "Studio Mint");
         assert_eq!(
@@ -1182,7 +1224,7 @@ mod tests {
             ratatui::style::Color::Rgb(0x4c, 0xc3, 0x8a)
         );
 
-        // Render full active playing state with waveform + spectrum + comments
+        // Render full active playing state with waveform + spectrum
         app.section = Section::Discover;
         app.current_track = Some(Track {
             id: 77,
@@ -1190,7 +1232,6 @@ mod tests {
             duration: 155_000,
             playback_count: Some(885_603),
             likes_count: Some(11_160),
-            reposts_count: Some(136),
             ..Default::default()
         });
         app.position_ms = 35_000;
@@ -1204,20 +1245,6 @@ mod tests {
             },
         ));
         app.spectrum = [0.4; 24];
-        app.current_comments = Some((
-            77,
-            vec![crate::sc::models::Comment {
-                id: 1,
-                body: "First comment".into(),
-                timestamp: Some(36_000),
-                created_at: None,
-                user: Some(User {
-                    id: 2,
-                    username: "listener".into(),
-                    ..Default::default()
-                }),
-            }],
-        ));
         render_test_frame(&app);
 
         let _ = std::fs::remove_dir_all(app.paths.theme_file.parent().unwrap());
@@ -1253,5 +1280,62 @@ mod tests {
         // Legacy n / p keys no longer skip tracks
         handle_key(&mut app, press('n'));
         assert_eq!(app.queue_index, Some(0));
+    }
+
+    #[tokio::test]
+    async fn russian_layout_keys_trigger_shortcuts_while_text_input_stays_cyrillic() {
+        assert_eq!(normalize_hotkey_code(KeyCode::Char('щ')), KeyCode::Char('o'));
+        assert_eq!(normalize_hotkey_code(KeyCode::Char('й')), KeyCode::Char('q'));
+        assert_eq!(normalize_hotkey_code(KeyCode::Char('Й')), KeyCode::Char('Q'));
+        assert_eq!(normalize_hotkey_code(KeyCode::Char('ю')), KeyCode::Char('.'));
+        assert_eq!(normalize_hotkey_code(KeyCode::Char('б')), KeyCode::Char(','));
+
+        let mut app = test_app("ru_keys");
+        app.discover_tracks = (1..=3)
+            .map(|id| Track {
+                id,
+                title: format!("Track {id}"),
+                ..Default::default()
+            })
+            .collect();
+        app.discover_sel = 0;
+
+        let press = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+
+        // Navigation j/k via Russian о/л
+        handle_key(&mut app, press('о'));
+        assert_eq!(app.discover_sel, 1);
+        handle_key(&mut app, press('л'));
+        assert_eq!(app.discover_sel, 0);
+
+        // Queue track via Russian й ('q')
+        handle_key(&mut app, press('й'));
+        assert_eq!(app.queue.len(), 1);
+        app.queue.push(app.discover_tracks[1].clone());
+        app.queue_index = Some(0);
+
+        // Skip next / previous track via Russian ю / б ('.' / ',') and Ю / Б ('>' / '<')
+        handle_key(&mut app, press('ю'));
+        assert_eq!(app.queue_index, Some(1));
+        handle_key(&mut app, press('б'));
+        assert_eq!(app.queue_index, Some(0));
+        handle_key(&mut app, press('Ю'));
+        assert_eq!(app.queue_index, Some(1));
+        handle_key(&mut app, press('Б'));
+        assert_eq!(app.queue_index, Some(0));
+
+        // Search input modal preserves Cyrillic typing literally
+        handle_key(&mut app, press('/'));
+        handle_key(&mut app, press('щ'));
+        handle_key(&mut app, press('п'));
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, "щп"),
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Ctrl+с quits just like Ctrl+c, and Й quits like Q
+        app.modal = None;
+        handle_key(&mut app, press('Й'));
+        assert!(app.should_quit);
     }
 }

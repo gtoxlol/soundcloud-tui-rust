@@ -13,7 +13,7 @@ use crate::cache::AppCache;
 use crate::config::{AppConfig, AppPaths, DrmFallbackMode};
 use crate::sc::SoundCloudClient;
 use crate::sc::models::{
-    Comment, Playlist, ResolvedResource, ResolvedStream, Track, User, WaveformData,
+    Playlist, ResolvedResource, ResolvedStream, Track, User, WaveformData,
 };
 use crate::theme::{ResolvedTheme, ThemePalette, ThemePreset};
 
@@ -136,7 +136,6 @@ pub enum InputPurpose {
     OAuthToken,
     BrowserPath,
     NewPlaylistTitle,
-    PostComment { track_id: u64, timestamp_ms: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -214,11 +213,6 @@ pub enum AppMsg {
         track_id: u64,
         data: WaveformData,
     },
-    CommentsLoaded {
-        track_id: u64,
-        comments: Vec<Comment>,
-    },
-    CommentPosted(Result<(u64, Comment), String>),
     ArtworkLoaded {
         url: String,
         width: u32,
@@ -230,11 +224,6 @@ pub enum AppMsg {
     LikeFailed {
         track_id: u64,
         was_liked: bool,
-        err: String,
-    },
-    RepostFailed {
-        track_id: u64,
-        was_reposted: bool,
         err: String,
     },
     PageLoadFailed {
@@ -318,7 +307,6 @@ pub struct AppState {
     // Logged-in account
     pub me: Option<User>,
     pub liked_ids: HashSet<u64>,
-    pub reposted_ids: HashSet<u64>,
     pub followed_ids: HashSet<u64>,
 
     // Section lists & cursors
@@ -376,7 +364,6 @@ pub struct AppState {
 
     // Inspector data for current track
     pub current_waveform: Option<(u64, WaveformData)>,
-    pub current_comments: Option<(u64, Vec<Comment>)>,
     pub current_art: Option<DecodedArt>,
 
     pub status_banner: Option<(String, Instant)>,
@@ -415,7 +402,6 @@ impl AppState {
             modal: None,
             me: None,
             liked_ids: HashSet::new(),
-            reposted_ids: HashSet::new(),
             followed_ids: HashSet::new(),
             stream_tracks: Vec::new(),
             stream_next: None,
@@ -460,7 +446,6 @@ impl AppState {
             muted: false,
             spectrum: [0.0; 24],
             current_waveform: None,
-            current_comments: None,
             current_art: None,
             status_banner: None,
             is_loading: false,
@@ -1040,26 +1025,6 @@ impl AppState {
             });
         }
 
-        // Timed comments
-        if let Some(cached) = self.cache.get_comments(tid) {
-            self.current_comments = Some((tid, cached));
-        } else {
-            let client = self.client.clone();
-            let cache = self.cache.clone();
-            let tx = self.msg_tx.clone();
-            tokio::spawn(async move {
-                if let Ok(col) = client.track_comments(tid, None).await {
-                    let mut list = col.collection;
-                    list.sort_by_key(|c| c.timestamp.unwrap_or(u64::MAX));
-                    cache.put_comments(tid, list.clone());
-                    let _ = tx.send(AppMsg::CommentsLoaded {
-                        track_id: tid,
-                        comments: list,
-                    });
-                }
-            });
-        }
-
         // Artwork
         if self.config.show_cover_art
             && let Some(art_url) = track.best_artwork_url()
@@ -1243,46 +1208,6 @@ impl AppState {
                         track_id: tid,
                         was_liked: currently_liked,
                         err: format!("Like toggle failed: {e:#}"),
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn toggle_repost_selected_or_current(&mut self) {
-        if self.me.is_none() {
-            self.set_toast("Sign in first to repost tracks");
-            return;
-        }
-        let Some(track) = self.selected_track().or_else(|| self.current_track.clone()) else {
-            return;
-        };
-        let tid = track.id;
-        let active = self.reposted_ids.contains(&tid);
-        if active {
-            self.reposted_ids.remove(&tid);
-        } else {
-            self.reposted_ids.insert(tid);
-        }
-        let client = self.client.clone();
-        let tx = self.msg_tx.clone();
-        let title = track.title.clone();
-        tokio::spawn(async move {
-            let res = if active {
-                client.unrepost_track(tid).await
-            } else {
-                client.repost_track(tid).await
-            };
-            match res {
-                Ok(()) => {
-                    let verb = if active { "Unreposted" } else { "Reposted" };
-                    let _ = tx.send(AppMsg::Toast(format!("{verb}: {title}")));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppMsg::RepostFailed {
-                        track_id: tid,
-                        was_reposted: active,
-                        err: format!("Repost failed: {e:#}"),
                     });
                 }
             }
@@ -1795,23 +1720,6 @@ impl AppState {
                     self.current_waveform = Some((track_id, data));
                 }
             }
-            AppMsg::CommentsLoaded { track_id, comments } => {
-                if self.current_track.as_ref().map(|t| t.id) == Some(track_id) {
-                    self.current_comments = Some((track_id, comments));
-                }
-            }
-            AppMsg::CommentPosted(Ok((track_id, comment))) => {
-                self.set_toast("Posted timed comment");
-                if let Some((cid, ref mut list)) = self.current_comments
-                    && cid == track_id
-                {
-                    list.push(comment);
-                    list.sort_by_key(|c| c.timestamp.unwrap_or(u64::MAX));
-                }
-            }
-            AppMsg::CommentPosted(Err(e)) => {
-                self.set_toast(format!("Comment failed: {e}"));
-            }
             AppMsg::ArtworkLoaded {
                 url,
                 width,
@@ -1851,18 +1759,6 @@ impl AppState {
                 }
                 self.set_toast(err);
             }
-            AppMsg::RepostFailed {
-                track_id,
-                was_reposted,
-                err,
-            } => {
-                if was_reposted {
-                    self.reposted_ids.insert(track_id);
-                } else {
-                    self.reposted_ids.remove(&track_id);
-                }
-                self.set_toast(err);
-            }
             AppMsg::PageLoadFailed { cursor, err } => {
                 self.is_loading = false;
                 if let Some(c) = cursor {
@@ -1878,7 +1774,7 @@ impl AppState {
     }
 
     pub fn settings_count(&self) -> usize {
-        17
+        16
     }
 
     pub fn activate_setting(&mut self) {
@@ -1930,21 +1826,17 @@ impl AppState {
                 self.save_config();
             }
             8 => {
-                self.config.show_timed_comments = !self.config.show_timed_comments;
-                self.save_config();
-            }
-            9 => {
                 self.config.show_cover_art = !self.config.show_cover_art;
                 self.save_config();
             }
-            10 => {
+            9 => {
                 self.config.show_visualizer = !self.config.show_visualizer;
                 self.save_config();
             }
-            11 => self.cycle_theme_preset(),
-            12 => self.load_or_init_theme(true),
-            13 => self.start_browser_oauth_login(),
-            14 => {
+            10 => self.cycle_theme_preset(),
+            11 => self.load_or_init_theme(true),
+            12 => self.start_browser_oauth_login(),
+            13 => {
                 self.modal = Some(ModalState::TextInput {
                     title: "Paste SoundCloud oauth_token".into(),
                     hint: "DevTools -> Application -> Cookies -> soundcloud.com -> oauth_token"
@@ -1953,7 +1845,7 @@ impl AppState {
                     purpose: InputPurpose::OAuthToken,
                 });
             }
-            15 => {
+            14 => {
                 let client = self.client.clone();
                 let tx = self.msg_tx.clone();
                 self.set_toast("Refreshing web client_id...");
@@ -1965,7 +1857,7 @@ impl AppState {
                     let _ = tx.send(AppMsg::ClientIdReady(res));
                 });
             }
-            16 => {
+            15 => {
                 self.config.oauth_token = None;
                 self.me = None;
                 self.stream_tracks.clear();
@@ -2063,12 +1955,11 @@ fn finish_paginated_vec<T>(
         in_flight.remove(&prev);
     }
     *next_slot = next_href;
-    if append {
-        extend_unique_by_id(target, items, id_of);
-    } else {
-        *target = items;
+    if !append {
+        target.clear();
         *sel = 0;
     }
+    extend_unique_by_id(target, items, id_of);
 }
 
 #[cfg(test)]
@@ -2114,20 +2005,38 @@ mod tests {
     }
 
     #[test]
-    fn finish_paginated_vec_deduplicates_overlapping_ids_and_clears_cursor() {
-        let mut list = vec![make_track(1), make_track(2), make_track(3)];
-        let mut sel = 2;
-        let cursor = "https://api-v2.soundcloud.com/users/42/likes?cursor=p2".to_string();
-        let mut next_slot = Some(cursor.clone());
-        let mut in_flight = HashSet::from([cursor.clone()]);
+    fn finish_paginated_vec_deduplicates_within_initial_page_and_across_pages() {
+        let mut list = vec![make_track(99)];
+        let mut sel = 5;
+        let mut next_slot = None;
+        let mut in_flight = HashSet::new();
 
+        // Initial load (append = false) must still drop intra-page duplicates while keeping order
         finish_paginated_vec(
             &mut list,
             &mut sel,
             &mut next_slot,
             &mut in_flight,
-            vec![make_track(2), make_track(3), make_track(4), make_track(5)],
-            Some("https://api-v2.soundcloud.com/users/42/likes?cursor=p3".into()),
+            vec![make_track(1), make_track(2), make_track(1), make_track(3), make_track(2)],
+            Some("https://api-v2.soundcloud.com/stream?cursor=p2".into()),
+            false,
+            |t| t.id,
+        );
+        let ids: Vec<u64> = list.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(sel, 0);
+
+        // Appended page deduplicates against existing items and clears cursor
+        let cursor = next_slot.clone().unwrap();
+        in_flight.insert(cursor.clone());
+        sel = 2;
+        finish_paginated_vec(
+            &mut list,
+            &mut sel,
+            &mut next_slot,
+            &mut in_flight,
+            vec![make_track(2), make_track(4), make_track(4), make_track(5)],
+            Some("https://api-v2.soundcloud.com/stream?cursor=p3".into()),
             true,
             |t| t.id,
         );
@@ -2138,8 +2047,26 @@ mod tests {
         assert!(!in_flight.contains(&cursor));
         assert_eq!(
             next_slot.as_deref(),
-            Some("https://api-v2.soundcloud.com/users/42/likes?cursor=p3")
+            Some("https://api-v2.soundcloud.com/stream?cursor=p3")
         );
+    }
+
+    #[tokio::test]
+    async fn stream_loaded_removes_duplicate_tracks_in_stream_tab() {
+        let (mut app, _rx) = make_test_app();
+        app.handle_msg(AppMsg::StreamLoaded {
+            items: vec![make_track(10), make_track(20), make_track(10), make_track(30)],
+            next_href: Some("cursor2".into()),
+            append: false,
+        });
+        app.handle_msg(AppMsg::StreamLoaded {
+            items: vec![make_track(20), make_track(40), make_track(40)],
+            next_href: None,
+            append: true,
+        });
+
+        let ids: Vec<u64> = app.stream_tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![10, 20, 30, 40]);
     }
 
     #[tokio::test]

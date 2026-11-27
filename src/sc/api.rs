@@ -608,7 +608,7 @@ impl SoundCloudClient {
     }
 
     // -------------------------------------------------------------------------
-    // Social Actions (Likes, Reposts, Follows, Comments)
+    // Social Actions (Likes, Follows)
     // -------------------------------------------------------------------------
 
     pub async fn like_track(&self, me_id: u64, track_id: u64) -> Result<()> {
@@ -629,20 +629,6 @@ impl SoundCloudClient {
         .await
     }
 
-    pub async fn repost_track(&self, track_id: u64) -> Result<()> {
-        self.request_empty(Method::PUT, &format!("/me/track_reposts/{track_id}"), None)
-            .await
-    }
-
-    pub async fn unrepost_track(&self, track_id: u64) -> Result<()> {
-        self.request_empty(
-            Method::DELETE,
-            &format!("/me/track_reposts/{track_id}"),
-            None,
-        )
-        .await
-    }
-
     pub async fn follow_user(&self, user_id: u64) -> Result<()> {
         self.request_empty(Method::POST, &format!("/me/followings/{user_id}"), None)
             .await
@@ -651,48 +637,6 @@ impl SoundCloudClient {
     pub async fn unfollow_user(&self, user_id: u64) -> Result<()> {
         self.request_empty(Method::DELETE, &format!("/me/followings/{user_id}"), None)
             .await
-    }
-
-    pub async fn track_comments(
-        &self,
-        track_id: u64,
-        next_href: Option<&str>,
-    ) -> Result<Collection<Comment>> {
-        if let Some(href) = next_href {
-            return self.request_json(Method::GET, href, &[], None).await;
-        }
-        self.request_json(
-            Method::GET,
-            &format!("/tracks/{track_id}/comments"),
-            &[
-                ("threaded", "1".into()),
-                ("limit", "80".into()),
-                ("linked_partitioning", "1".into()),
-            ],
-            None,
-        )
-        .await
-    }
-
-    pub async fn post_comment(
-        &self,
-        track_id: u64,
-        body: &str,
-        timestamp_ms: u64,
-    ) -> Result<Comment> {
-        let payload = serde_json::json!({
-            "comment": {
-                "body": body,
-                "timestamp": timestamp_ms,
-            }
-        });
-        self.request_json(
-            Method::POST,
-            &format!("/tracks/{track_id}/comments"),
-            &[],
-            Some(payload),
-        )
-        .await
     }
 
     // -------------------------------------------------------------------------

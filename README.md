@@ -6,11 +6,11 @@ Lightweight pure-Rust SoundCloud Terminal UI client using SoundCloud's web `api-
 - **Pure-Rust Streaming (`symphonia` + `cpal` + `rubato`):** Streams `.m3u8` HLS (fMP4 with `#EXT-X-MAP`, ADTS AAC, MP3, and MPEG-TS via built-in TS PES demuxer) and progressive audio into an in-memory ring buffer with low RAM usage.
 - **Web App API (`api-v2.soundcloud.com`):**
   - Dynamic `client_id` extraction and auto-refresh from SoundCloud web JS bundles.
-  - Logged-in session (`oauth_token`) support for Stream feed, Likes, Playlists (full batch track hydration + create/add/remove), Following, Play History, Search (Tracks / Playlists / Users), URL resolution (`/resolve`), Waveforms, and Timed Comments (read + post).
+  - Logged-in session (`oauth_token`) support for Stream feed, Likes, Playlists (full batch track hydration + create/add/remove), Following, Play History, Search (Tracks / Playlists / Users), URL resolution (`/resolve`), and Waveforms.
 - **Toggleable DRM Browser Bridge (`9 Settings`):**
   - **OFF by default (Max Performance):** Zero browser processes ever launch; DRM-locked tracks fall back to 30s preview, opening in your default browser, or skipping (configurable).
   - **ON:** Launches a minimal Chromium CDP worker (auto-detecting Chrome, Edge, Helium, Brave) only when a DRM-only track is played, and can auto-close it when returning to non-DRM tracks.
-- **TUI (`ratatui` + `crossterm`):** Sidebar navigation, real SoundCloud waveform, live FFT spectrum visualizer, half-block cover art, synced timed comments, queue & autoplay related tracks.
+- **TUI (`ratatui` + `crossterm`):** Sidebar navigation, mouse click & scroll-wheel control, JSON theme presets (`theme.json`), reflected SoundCloud waveform scrubber, live spectrum meter, half-block cover art, queue & autoplay related tracks.
 
 ## Quick Start
 ```powershell
@@ -33,9 +33,8 @@ cargo run --release
 - `,` / `.` (or `<` / `>`) — Previous / Next track
 - `←` / `→` (`[` / `]`) — Seek ±5s (±30s)
 - `+` / `-` / `m` — Volume up / down / mute
-- `l` / `r` — Like / Repost track
+- `l` — Like / unlike track
 - `a` / `N` / `d` — Add to playlist / New playlist / Remove track from playlist or queue
-- `c` — Post timed comment at current position
 - `/` — Search or paste any `https://soundcloud.com/...` URL
 - `o` — Open track in default browser
 - `i` / `v` — Toggle Inspector / Spectrum visualizer

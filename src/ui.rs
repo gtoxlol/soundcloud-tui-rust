@@ -98,7 +98,7 @@ fn render_selectable_list(
     }
     let list = List::new(items)
         .block(block)
-        .highlight_symbol("▎ ")
+        .highlight_symbol("> ")
         .highlight_style(
             Style::default()
                 .bg(theme.selected_bg)
@@ -629,7 +629,7 @@ fn render_track_list(
             let liked = show_liked_marker && app.liked_ids.contains(&tr.id);
 
             let (state_glyph, state_color) = if is_playing {
-                ("▶ ", t.accent)
+                ("♫ ", t.accent)
             } else if liked {
                 ("♥ ", t.accent_soft)
             } else {
@@ -1051,7 +1051,6 @@ fn render_settings(
         ),
         ("Autoplay related radio", bool_span(app.config.autoplay_related)),
         ("Waveform scrubber", bool_span(app.config.show_waveform)),
-        ("Timed comments", bool_span(app.config.show_timed_comments)),
         ("Cover art", bool_span(app.config.show_cover_art)),
         ("Spectrum meter", bool_span(app.config.show_visualizer)),
         (
@@ -1153,7 +1152,7 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &AppState, t: &ResolvedT
 
     let has_art = app.config.show_cover_art && app.current_art.is_some();
     let art_h = if has_art { 9 } else { 5 };
-    let wf_h = if app.config.show_waveform { 7 } else { 0 };
+    let wf_h = if app.config.show_waveform { 9 } else { 0 };
     let spec_h = if app.config.show_visualizer { 4 } else { 0 };
 
     let chunks = Layout::default()
@@ -1162,7 +1161,7 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &AppState, t: &ResolvedT
             Constraint::Length(art_h),
             Constraint::Length(wf_h),
             Constraint::Length(spec_h),
-            Constraint::Min(4),
+            Constraint::Min(0),
         ])
         .split(body);
 
@@ -1205,10 +1204,9 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &AppState, t: &ResolvedT
     let track_artist = sanitize_terminal_text(track.artist_name(), "Artist");
     let genre_str = sanitize_terminal_text(track.genre.as_deref().unwrap_or(""), "");
     let stats = format!(
-        "{} plays · {} likes · {} reposts",
+        "{} plays · {} likes",
         format_compact_count(track.playback_count.unwrap_or(0)),
         format_compact_count(track.likes_count.unwrap_or(0)),
-        format_compact_count(track.reposts_count.unwrap_or(0)),
     );
 
     let mut meta_lines = vec![
@@ -1294,74 +1292,6 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &AppState, t: &ResolvedT
             t,
         );
         render_spectrum_strip(frame, sp_rows[1], &app.spectrum, t);
-    }
-
-    // 4. Timed Comments
-    if app.config.show_timed_comments && chunks[3].height >= 3 {
-        let cm_rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .split(chunks[3]);
-        render_heading_bar(
-            frame,
-            cm_rows[1],
-            Line::from(Span::styled(
-                "Timed Comments",
-                Style::default().fg(t.text_secondary),
-            )),
-            "[c] Post",
-            t,
-        );
-        render_rule(frame, cm_rows[2], t.border, t.surface);
-
-        let comment_lines: Vec<Line> = if let Some((tid, ref list)) = app.current_comments
-            && tid == track.id
-        {
-            if list.is_empty() {
-                vec![Line::from(Span::styled(
-                    "No timed comments yet.",
-                    Style::default().fg(t.text_muted),
-                ))]
-            } else {
-                list.iter()
-                    .take(30)
-                    .map(|c| {
-                        let ts = c.timestamp.unwrap_or(0);
-                        let near = ts.abs_diff(app.position_ms) < 5_000;
-                        let user = c
-                            .user
-                            .as_ref()
-                            .map(|u| sanitize_terminal_text(&u.username, "anon"))
-                            .unwrap_or_else(|| "anon".to_string());
-                        let body_text = sanitize_terminal_text(&c.body, "");
-                        let ts_style = if near {
-                            Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(t.text_muted)
-                        };
-                        Line::from(vec![
-                            Span::styled(format!("{}  ", format_ms(ts)), ts_style),
-                            Span::styled(format!("{user}: "), Style::default().fg(t.text_secondary)),
-                            Span::styled(body_text, Style::default().fg(t.text)),
-                        ])
-                    })
-                    .collect()
-            }
-        } else {
-            vec![Line::from(Span::styled(
-                "Loading comments...",
-                Style::default().fg(t.text_muted),
-            ))]
-        };
-        frame.render_widget(
-            Paragraph::new(comment_lines).wrap(Wrap { trim: true }),
-            cm_rows[3],
-        );
     }
 }
 
@@ -1519,7 +1449,7 @@ fn render_player_bar(frame: &mut Frame, area: Rect, app: &AppState, t: &Resolved
         .split(inner);
 
     let (status_icon, icon_color) = match app.playback_status {
-        PlaybackStatus::Playing => ("▶", t.accent),
+        PlaybackStatus::Playing => ("♫", t.accent),
         PlaybackStatus::Paused => ("||", t.warning),
         PlaybackStatus::Buffering => ("..", t.text_muted),
         PlaybackStatus::Stopped => ("■", t.text_muted),
@@ -1663,9 +1593,8 @@ fn render_modal(
                 Line::from("  , / . (<>)  Previous / Next track"),
                 Line::from("  ← / →       Seek -5s / +5s    ([ / ] = -30s / +30s)"),
                 Line::from("  + / - / m   Volume up / down / mute"),
-                Line::from("  l / r       Like / Repost track"),
+                Line::from("  l           Like / unlike track"),
                 Line::from("  a / N       Add track to playlist / Create playlist"),
-                Line::from("  c           Post timed comment at playhead"),
                 Line::from("  q           Append track to queue"),
                 Line::from("  /           Search SoundCloud or resolve URL"),
                 Line::from("  o           Open track in browser"),
@@ -1703,7 +1632,7 @@ fn render_modal(
                 Line::from(Span::styled(hint.as_str(), Style::default().fg(t.text_muted))),
                 Line::from(""),
                 Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(t.accent)),
+                    Span::styled("> ", Style::default().fg(t.accent)),
                     Span::styled(
                         buffer.as_str(),
                         Style::default().fg(t.text).add_modifier(Modifier::BOLD),
@@ -1963,7 +1892,9 @@ fn map_safe_char(ch: char) -> Option<char> {
         '‐' | '‑' | '‒' | '–' | '—' | '―' => Some(ch),
         '‘' | '’' | '‚' => Some('\''),
         '“' | '”' | '„' => Some('"'),
-        '†' | '•' | '·' | '…' | '€' | '←' | '↑' | '→' | '↓' => Some(ch),
+        '†' | '•' | '·' | '…' | '€' => Some(ch),
+        '\u{2190}' => Some('<'),
+        '\u{2192}' => Some('>'),
         _ => None,
     }
 }
@@ -2007,5 +1938,18 @@ mod tests {
             28,
         );
         assert_eq!(t_fit.chars().count() + 3 + a_fit.chars().count() + pad, 28);
+    }
+
+    #[test]
+    fn ui_source_avoids_unsupported_box_and_triangle_glyphs() {
+        let src = include_str!("ui.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let bad = ['\u{258E}', '\u{25B6}'];
+        for ch in bad {
+            assert!(
+                !prod.contains(ch),
+                "unexpected unsupported UI glyph `{ch}` in ui.rs"
+            );
+        }
     }
 }
