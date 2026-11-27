@@ -1483,17 +1483,25 @@ fn render_player_bar(frame: &mut Frame, area: Rect, app: &AppState, t: &Resolved
         Style::default().fg(if app.muted { t.warning } else { t.text_secondary }),
     ));
     flag_spans.push(Span::styled(
-        if app.config.shuffle { "Shuf On   " } else { "Shuf Off   " },
-        Style::default().fg(if app.config.shuffle { t.accent } else { t.text_muted }),
-    ));
-    flag_spans.push(Span::styled(
-        format!("Rep {}", app.config.repeat_mode.label()),
-        Style::default().fg(if matches!(app.config.repeat_mode, crate::config::RepeatMode::Off) {
-            t.text_muted
+        "↔  ",
+        if app.config.shuffle {
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
         } else {
-            t.accent
-        }),
+            Style::default().fg(t.text_muted)
+        },
     ));
+    let (repeat_icon, repeat_style) = match app.config.repeat_mode {
+        crate::config::RepeatMode::Off => ("∞", Style::default().fg(t.text_muted)),
+        crate::config::RepeatMode::All => (
+            "∞",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ),
+        crate::config::RepeatMode::One => (
+            "∞1",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ),
+    };
+    flag_spans.push(Span::styled(repeat_icon, repeat_style));
     let right_line = Line::from(flag_spans);
     let right_w = right_line.width() as u16;
 

@@ -351,6 +351,7 @@ pub struct AppState {
 
     // Playback state
     pub queue: Vec<Track>,
+    pub unshuffled_queue: Vec<Track>,
     pub queue_index: Option<usize>,
     pub queue_sel: usize,
     pub current_track: Option<Track>,
@@ -435,6 +436,7 @@ impl AppState {
             settings_sel: 0,
             detected_browser,
             queue: Vec::new(),
+            unshuffled_queue: Vec::new(),
             queue_index: None,
             queue_sel: 0,
             current_track: None,
@@ -963,16 +965,114 @@ impl AppState {
         }
     }
 
-    /// Play a track from a list context, replacing the queue with that list starting at `idx`.
-    pub fn play_from_list(&mut self, list: Vec<Track>, idx: usize) {
+    /// Play a track from a list context, replacing the queue (shuffled when shuffle is active)
+    /// and starting at the chosen track.
+    pub fn play_from_list(&mut self, mut list: Vec<Track>, idx: usize) {
         if list.is_empty() {
             return;
         }
         let clamped = idx.min(list.len() - 1);
-        self.queue = list;
-        self.queue_index = Some(clamped);
-        let track = self.queue[clamped].clone();
+        self.unshuffled_queue = list.clone();
+        if self.config.shuffle {
+            list.swap(0, clamped);
+            shuffle_tracks_slice(&mut list[1..]);
+            self.queue = list;
+            self.queue_index = Some(0);
+        } else {
+            self.queue = list;
+            self.queue_index = Some(clamped);
+        }
+        let start_idx = self.queue_index.unwrap_or(0);
+        let track = self.queue[start_idx].clone();
         self.start_track(track);
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        self.config.shuffle = !self.config.shuffle;
+        if self.config.shuffle {
+            if !self.queue.is_empty() {
+                if self.unshuffled_queue.is_empty() {
+                    self.unshuffled_queue = self.queue.clone();
+                }
+                let active_idx = self
+                    .queue_index
+                    .filter(|&i| i < self.queue.len())
+                    .or_else(|| {
+                        let cid = self.current_track.as_ref().map(|t| t.id)?;
+                        self.queue.iter().position(|t| t.id == cid)
+                    });
+                if let Some(ci) = active_idx {
+                    self.queue.swap(0, ci);
+                    shuffle_tracks_slice(&mut self.queue[1..]);
+                    self.queue_index = Some(0);
+                } else {
+                    shuffle_tracks_slice(&mut self.queue);
+                    self.queue_index = None;
+                }
+                self.queue_sel = self.queue_sel.min(self.queue.len().saturating_sub(1));
+                self.set_toast("Shuffle on — queue shuffled");
+            } else {
+                self.set_toast("Shuffle on");
+            }
+        } else if !self.unshuffled_queue.is_empty() {
+            let active_id = self
+                .current_track
+                .as_ref()
+                .map(|t| t.id)
+                .or_else(|| self.queue_index.and_then(|i| self.queue.get(i).map(|t| t.id)));
+            self.queue = self.unshuffled_queue.clone();
+            self.queue_index =
+                active_id.and_then(|cid| self.queue.iter().position(|t| t.id == cid));
+            self.queue_sel = self
+                .queue_index
+                .unwrap_or(0)
+                .min(self.queue.len().saturating_sub(1));
+            self.set_toast("Shuffle off — sequential queue restored");
+        } else {
+            self.set_toast("Shuffle off");
+        }
+        self.save_config();
+    }
+
+    pub fn push_to_queue(&mut self, tr: Track) {
+        let title = tr.title.clone();
+        self.unshuffled_queue.push(tr.clone());
+        self.queue.push(tr);
+        self.set_toast(format!("Queued: {title}"));
+    }
+
+    pub fn clear_queue(&mut self) {
+        self.queue.clear();
+        self.unshuffled_queue.clear();
+        self.queue_index = None;
+        self.queue_sel = 0;
+        self.set_toast("Cleared queue");
+    }
+
+    pub fn remove_queue_at(&mut self, idx: usize) {
+        if idx >= self.queue.len() {
+            return;
+        }
+        let removed = self.queue.remove(idx);
+        if let Some(pos) = self
+            .unshuffled_queue
+            .iter()
+            .position(|t| t.id == removed.id)
+        {
+            self.unshuffled_queue.remove(pos);
+        }
+        if self.queue.is_empty() {
+            self.queue_index = None;
+        } else if let Some(cur) = self.queue_index {
+            if idx < cur {
+                self.queue_index = Some(cur - 1);
+            } else if cur >= self.queue.len() {
+                self.queue_index = Some(self.queue.len() - 1);
+            }
+        }
+        if self.queue_sel >= self.queue.len() && self.queue_sel > 0 {
+            self.queue_sel -= 1;
+        }
     }
 
     pub fn start_track(&mut self, mut track: Track) {
@@ -1059,15 +1159,7 @@ impl AppState {
             return;
         }
         let len = self.queue.len();
-        let next_idx = if self.config.shuffle && len > 1 {
-            let cur = self.queue_index.unwrap_or(0);
-            let pseudo = (std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as usize)
-                .unwrap_or(1))
-                % len;
-            if pseudo == cur { (cur + 1) % len } else { pseudo }
-        } else if let Some(cur) = self.queue_index {
+        let next_idx = if let Some(cur) = self.queue_index {
             if cur + 1 < len {
                 cur + 1
             } else if self.config.repeat_mode == crate::config::RepeatMode::All {
@@ -1706,8 +1798,12 @@ impl AppState {
                     }
                 }
             }
-            AppMsg::RelatedLoaded(tracks) => {
+            AppMsg::RelatedLoaded(mut tracks) => {
                 if !tracks.is_empty() {
+                    self.unshuffled_queue.extend(tracks.clone());
+                    if self.config.shuffle {
+                        shuffle_tracks_slice(&mut tracks);
+                    }
                     let start_at = self.queue.len();
                     self.queue.extend(tracks);
                     self.queue_index = Some(start_at);
@@ -1903,6 +1999,31 @@ pub fn format_ms(ms: u64) -> String {
         format!("{hrs}:{mins:02}:{secs:02}")
     } else {
         format!("{mins:02}:{secs:02}")
+    }
+}
+
+/// In-place Fisher-Yates shuffle seeded with wall-clock time plus a monotonic counter.
+fn shuffle_tracks_slice(tracks: &mut [Track]) {
+    if tracks.len() <= 1 {
+        return;
+    }
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut state = nanos ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (tracks.len() as u64);
+    let mut next_u64 = || -> u64 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for i in (1..tracks.len()).rev() {
+        let j = (next_u64() as usize) % (i + 1);
+        tracks.swap(i, j);
     }
 }
 
@@ -2124,5 +2245,73 @@ mod tests {
         if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(3), msg_rx.recv()).await {
             app.handle_msg(msg);
         }
+    }
+
+    #[tokio::test]
+    async fn play_from_list_with_shuffle_builds_shuffled_queue_and_walks_sequentially() {
+        let (mut app, _rx) = make_test_app();
+        app.paths = AppPaths::for_test("shuffle_play");
+        app.config.shuffle = true;
+
+        let tracks: Vec<Track> = (1..=20).map(make_track).collect();
+        app.play_from_list(tracks, 5);
+
+        // Selected track starts at queue[0], and queue holds a permutation of all 20 tracks
+        assert_eq!(app.queue_index, Some(0));
+        assert_eq!(app.queue[0].id, 6);
+        assert_eq!(app.queue.len(), 20);
+        let original_ids: Vec<u64> = app.unshuffled_queue.iter().map(|t| t.id).collect();
+        assert_eq!(original_ids, (1..=20).collect::<Vec<u64>>());
+
+        let mut sorted: Vec<u64> = app.queue.iter().map(|t| t.id).collect();
+        sorted.sort();
+        assert_eq!(sorted, (1..=20).collect::<Vec<u64>>());
+        assert_ne!(
+            app.queue.iter().map(|t| t.id).collect::<Vec<u64>>(),
+            original_ids,
+            "expected queue after track 0 to be shuffled"
+        );
+
+        // Skipping next/previous follows the generated queue deterministically
+        let expected_second = app.queue[1].id;
+        let expected_third = app.queue[2].id;
+        app.play_next();
+        assert_eq!(app.queue_index, Some(1));
+        assert_eq!(app.current_track.as_ref().map(|t| t.id), Some(expected_second));
+        app.play_next();
+        assert_eq!(app.queue_index, Some(2));
+        assert_eq!(app.current_track.as_ref().map(|t| t.id), Some(expected_third));
+        app.play_prev();
+        assert_eq!(app.queue_index, Some(1));
+        assert_eq!(app.current_track.as_ref().map(|t| t.id), Some(expected_second));
+
+        let _ = std::fs::remove_dir_all(app.paths.config_file.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn toggle_shuffle_reshuffles_and_restores_original_order_preserving_active_track() {
+        let (mut app, _rx) = make_test_app();
+        app.paths = AppPaths::for_test("shuffle_toggle");
+        app.play_from_list((1..=15).map(make_track).collect(), 4);
+        assert_eq!(app.queue_index, Some(4));
+        assert_eq!(app.current_track.as_ref().map(|t| t.id), Some(5));
+
+        // Toggle shuffle ON: keeps active track (5) at queue[0] and shuffles the rest
+        app.toggle_shuffle();
+        assert!(app.config.shuffle);
+        assert_eq!(app.queue_index, Some(0));
+        assert_eq!(app.queue[0].id, 5);
+        assert_eq!(app.queue.len(), 15);
+
+        // Advance one track in shuffled queue, then turn shuffle OFF
+        app.play_next();
+        let active_id = app.current_track.as_ref().unwrap().id;
+        app.toggle_shuffle();
+        assert!(!app.config.shuffle);
+        let restored_ids: Vec<u64> = app.queue.iter().map(|t| t.id).collect();
+        assert_eq!(restored_ids, (1..=15).collect::<Vec<u64>>());
+        assert_eq!(app.queue_index, Some((active_id - 1) as usize));
+
+        let _ = std::fs::remove_dir_all(app.paths.config_file.parent().unwrap());
     }
 }

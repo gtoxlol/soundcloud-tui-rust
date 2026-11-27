@@ -224,10 +224,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('+') | KeyCode::Char('=') => app.adjust_volume(5),
         KeyCode::Char('-') => app.adjust_volume(-5),
         KeyCode::Char('m') => app.toggle_mute(),
-        KeyCode::Char('s') => {
-            app.config.shuffle = !app.config.shuffle;
-            app.save_config();
-        }
+        KeyCode::Char('s') => app.toggle_shuffle(),
         KeyCode::Char('R') => {
             app.config.repeat_mode = app.config.repeat_mode.next();
             app.save_config();
@@ -247,9 +244,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
         }
         KeyCode::Char('q') => {
             if let Some(tr) = app.selected_track() {
-                let title = tr.title.clone();
-                app.queue.push(tr);
-                app.set_toast(format!("Queued: {title}"));
+                app.push_to_queue(tr);
             }
         }
         KeyCode::Char('a') => {
@@ -280,12 +275,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
             }
             _ => {}
         },
-        KeyCode::Char('C') if app.section == Section::Queue => {
-            app.queue.clear();
-            app.queue_index = None;
-            app.queue_sel = 0;
-            app.set_toast("Cleared queue");
-        }
+        KeyCode::Char('C') if app.section == Section::Queue => app.clear_queue(),
         KeyCode::Char('d') => handle_delete_key(app),
         KeyCode::Char('f') if app.section == Section::Following => {
             if app.opened_artist.is_none()
@@ -319,10 +309,7 @@ fn handle_delete_key(app: &mut AppState) {
     match app.section {
         Section::Queue if !app.queue.is_empty() => {
             let idx = app.queue_sel.min(app.queue.len() - 1);
-            app.queue.remove(idx);
-            if app.queue_sel >= app.queue.len() && app.queue_sel > 0 {
-                app.queue_sel -= 1;
-            }
+            app.remove_queue_at(idx);
         }
         Section::Playlists => {
             if let Some((ref pl, ref mut tracks)) = app.opened_playlist
@@ -1337,5 +1324,23 @@ mod tests {
         app.modal = None;
         handle_key(&mut app, press('Й'));
         assert!(app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn player_bar_renders_icons_instead_of_text_for_shuffle_and_repeat() {
+        let mut app = test_app("player_icons");
+        app.config.shuffle = true;
+        app.config.repeat_mode = crate::config::RepeatMode::One;
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| ui::render(frame, &app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let rendered: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(rendered.contains('↔'), "expected shuffle icon in player bar");
+        assert!(rendered.contains("∞1"), "expected repeat-one icon in player bar");
+        assert!(!rendered.contains("Shuf"), "shuffle should render icon instead of text");
+        assert!(!rendered.contains("Rep "), "repeat should render icon instead of text");
     }
 }

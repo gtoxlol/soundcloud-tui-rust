@@ -101,14 +101,6 @@ pub enum RepeatMode {
 }
 
 impl RepeatMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            RepeatMode::Off => "Off",
-            RepeatMode::All => "All",
-            RepeatMode::One => "One",
-        }
-    }
-
     pub fn next(self) -> Self {
         match self {
             RepeatMode::Off => RepeatMode::All,
