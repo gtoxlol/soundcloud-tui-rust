@@ -11,6 +11,7 @@ use crate::bridge::{
 };
 use crate::cache::AppCache;
 use crate::config::{AppConfig, AppPaths, DrmFallbackMode};
+use crate::discord::{DiscordCommand, DiscordPresence, DiscordRpcHandle};
 use crate::sc::SoundCloudClient;
 use crate::sc::models::{
     Playlist, ResolvedResource, ResolvedStream, Track, User, WaveformData,
@@ -288,6 +289,14 @@ pub struct UiLayout {
     pub picker_inner: ListHitbox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RpcSyncKey {
+    track_id: u64,
+    is_playing: bool,
+    anchor_epoch_ms: u64,
+    duration_ms: u64,
+}
+
 pub struct AppState {
     pub should_quit: bool,
     pub paths: AppPaths,
@@ -296,6 +305,7 @@ pub struct AppState {
     pub cache: std::sync::Arc<AppCache>,
     pub audio: AudioEngineHandle,
     pub bridge: BridgeEngineHandle,
+    pub discord: DiscordRpcHandle,
     pub msg_tx: mpsc::UnboundedSender<AppMsg>,
 
     pub focus: FocusArea,
@@ -373,9 +383,11 @@ pub struct AppState {
     pub ui_layout: Cell<UiLayout>,
     pub theme_palette: ThemePalette,
     pub theme: ResolvedTheme,
+    last_rpc_sync: Option<RpcSyncKey>,
 }
 
 impl AppState {
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         paths: AppPaths,
         config: AppConfig,
@@ -383,6 +395,7 @@ impl AppState {
         cache: std::sync::Arc<AppCache>,
         audio: AudioEngineHandle,
         bridge: BridgeEngineHandle,
+        discord: DiscordRpcHandle,
         msg_tx: mpsc::UnboundedSender<AppMsg>,
     ) -> Self {
         let detected_browser =
@@ -395,6 +408,7 @@ impl AppState {
             cache,
             audio,
             bridge,
+            discord,
             msg_tx,
             focus: FocusArea::Main,
             section: Section::Discover,
@@ -455,6 +469,7 @@ impl AppState {
             ui_layout: Cell::new(UiLayout::default()),
             theme_palette: ThemePalette::default(),
             theme: ResolvedTheme::default(),
+            last_rpc_sync: None,
         }
     }
 
@@ -1243,6 +1258,62 @@ impl AppState {
                 self.bridge.send(BridgeCommand::SeekMs(target_ms));
             }
         }
+        self.sync_discord_rpc();
+    }
+
+    pub fn sync_discord_rpc(&mut self) {
+        if !self.config.discord_rpc
+            || self.playback_status == PlaybackStatus::Stopped
+            || self.current_track.is_none()
+        {
+            if self.last_rpc_sync.take().is_some() {
+                self.discord.send(DiscordCommand::Clear);
+            }
+            return;
+        }
+        if self.playback_status == PlaybackStatus::Buffering {
+            return;
+        }
+        let Some(ref tr) = self.current_track else {
+            return;
+        };
+        let is_playing = self.playback_status == PlaybackStatus::Playing;
+        let dur_ms = self.duration_ms.max(tr.display_duration_ms());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let anchor_epoch_ms = now_ms.saturating_sub(self.position_ms);
+
+        let should_send = match self.last_rpc_sync {
+            None => true,
+            Some(prev) => {
+                prev.track_id != tr.id
+                    || prev.is_playing != is_playing
+                    || (is_playing && prev.duration_ms != dur_ms)
+                    || (is_playing && prev.anchor_epoch_ms.abs_diff(anchor_epoch_ms) > 3_000)
+            }
+        };
+        if !should_send {
+            return;
+        }
+
+        self.last_rpc_sync = Some(RpcSyncKey {
+            track_id: tr.id,
+            is_playing,
+            anchor_epoch_ms,
+            duration_ms: dur_ms,
+        });
+        self.discord.send(DiscordCommand::Update(DiscordPresence {
+            track_id: tr.id,
+            title: tr.title.clone(),
+            artist: tr.artist_name().to_string(),
+            artwork_url: tr.best_artwork_url(),
+            permalink_url: (!tr.permalink_url.is_empty()).then(|| tr.permalink_url.clone()),
+            duration_ms: dur_ms,
+            position_ms: self.position_ms,
+            is_playing,
+        }));
     }
 
     pub fn adjust_volume(&mut self, delta: i8) {
@@ -1384,6 +1455,7 @@ impl AppState {
                         ActiveBackend::PureRust | ActiveBackend::Preview30s
                     ) {
                         self.playback_status = st;
+                        self.sync_discord_rpc();
                     }
                 }
                 AudioEvent::Progress {
@@ -1402,6 +1474,7 @@ impl AppState {
                             self.duration_ms = duration_ms;
                         }
                         self.spectrum = spectrum;
+                        self.sync_discord_rpc();
                     }
                 }
                 AudioEvent::TrackEnded(tid) => {
@@ -1422,6 +1495,7 @@ impl AppState {
                 AudioEvent::DrmEncountered(proto) => {
                     self.set_toast(format!("Encrypted DRM stream encountered ({proto})"));
                     self.playback_status = PlaybackStatus::Stopped;
+                    self.sync_discord_rpc();
                 }
                 AudioEvent::Error(e) => {
                     self.set_toast(e);
@@ -1439,11 +1513,13 @@ impl AppState {
                 BridgeEvent::Playing => {
                     if self.active_backend == ActiveBackend::BrowserBridge {
                         self.playback_status = PlaybackStatus::Playing;
+                        self.sync_discord_rpc();
                     }
                 }
                 BridgeEvent::Paused => {
                     if self.active_backend == ActiveBackend::BrowserBridge {
                         self.playback_status = PlaybackStatus::Paused;
+                        self.sync_discord_rpc();
                     }
                 }
                 BridgeEvent::Progress {
@@ -1458,6 +1534,7 @@ impl AppState {
                         if duration_ms > 0 {
                             self.duration_ms = duration_ms;
                         }
+                        self.sync_discord_rpc();
                     }
                 }
                 BridgeEvent::TrackEnded(tid) => {
@@ -1775,6 +1852,7 @@ impl AppState {
                                         );
                                     } else {
                                         self.playback_status = PlaybackStatus::Stopped;
+                                        self.sync_discord_rpc();
                                         self.set_toast(
                                             "DRM track & no preview available (enable Bridge in Settings or press 'o')",
                                         );
@@ -1782,6 +1860,7 @@ impl AppState {
                                 }
                                 DrmFallbackMode::OpenDefaultBrowser => {
                                     self.playback_status = PlaybackStatus::Stopped;
+                                    self.sync_discord_rpc();
                                     let _ = open::that(&permalink_url);
                                     self.set_toast("DRM track opened in default browser");
                                 }
@@ -1794,6 +1873,7 @@ impl AppState {
                     }
                     Err(e) => {
                         self.playback_status = PlaybackStatus::Stopped;
+                        self.sync_discord_rpc();
                         self.set_toast(format!("Stream error: {e}"));
                     }
                 }
@@ -1870,7 +1950,7 @@ impl AppState {
     }
 
     pub fn settings_count(&self) -> usize {
-        16
+        17
     }
 
     pub fn activate_setting(&mut self) {
@@ -1931,8 +2011,18 @@ impl AppState {
             }
             10 => self.cycle_theme_preset(),
             11 => self.load_or_init_theme(true),
-            12 => self.start_browser_oauth_login(),
-            13 => {
+            12 => {
+                self.config.discord_rpc = !self.config.discord_rpc;
+                self.save_config();
+                self.sync_discord_rpc();
+                self.set_toast(if self.config.discord_rpc {
+                    "Discord Rich Presence ON"
+                } else {
+                    "Discord Rich Presence OFF"
+                });
+            }
+            13 => self.start_browser_oauth_login(),
+            14 => {
                 self.modal = Some(ModalState::TextInput {
                     title: "Paste SoundCloud oauth_token".into(),
                     hint: "DevTools -> Application -> Cookies -> soundcloud.com -> oauth_token"
@@ -1941,7 +2031,7 @@ impl AppState {
                     purpose: InputPurpose::OAuthToken,
                 });
             }
-            14 => {
+            15 => {
                 let client = self.client.clone();
                 let tx = self.msg_tx.clone();
                 self.set_toast("Refreshing web client_id...");
@@ -1953,7 +2043,7 @@ impl AppState {
                     let _ = tx.send(AppMsg::ClientIdReady(res));
                 });
             }
-            15 => {
+            16 => {
                 self.config.oauth_token = None;
                 self.me = None;
                 self.stream_tracks.clear();
@@ -2109,7 +2199,16 @@ mod tests {
             paths.cdp_profile_dir.clone(),
             bridge_tx,
         );
-        let mut app = AppState::new(paths, config, client, cache, audio, bridge, msg_tx);
+        let mut app = AppState::new(
+            paths,
+            config,
+            client,
+            cache,
+            audio,
+            bridge,
+            DiscordRpcHandle::noop(),
+            msg_tx,
+        );
         app.me = Some(User {
             id: 42,
             ..Default::default()
@@ -2313,5 +2412,60 @@ mod tests {
         assert_eq!(app.queue_index, Some((active_id - 1) as usize));
 
         let _ = std::fs::remove_dir_all(app.paths.config_file.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn sync_discord_rpc_tracks_play_pause_seek_stop_and_coalesces_progress() {
+        let (mut app, _rx) = make_test_app();
+        let (rpc, mut rpc_rx) = DiscordRpcHandle::for_test();
+        app.discord = rpc;
+        app.current_track = Some(Track {
+            id: 77,
+            title: "Nintendo 64".into(),
+            duration: 155_000,
+            artwork_url: Some("https://i1.sndcdn.com/art-large.jpg".into()),
+            permalink_url: "https://soundcloud.com/alex/n64".into(),
+            ..Default::default()
+        });
+        app.duration_ms = 155_000;
+        app.playback_status = PlaybackStatus::Playing;
+        app.sync_discord_rpc();
+
+        let cmd1 = rpc_rx.try_recv().expect("expected initial RPC Update");
+        match cmd1 {
+            DiscordCommand::Update(p) => {
+                assert_eq!(p.title, "Nintendo 64");
+                assert!(p.is_playing);
+                assert_eq!(
+                    p.artwork_url.as_deref(),
+                    Some("https://i1.sndcdn.com/art-t500x500.jpg")
+                );
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // Normal minor clock progress should not spam IPC
+        app.sync_discord_rpc();
+        assert!(rpc_rx.try_recv().is_err());
+
+        // Seeking updates position timestamp immediately
+        app.seek_to(45_000);
+        match rpc_rx.try_recv().expect("expected RPC update on seek") {
+            DiscordCommand::Update(p) => assert_eq!(p.position_ms, 45_000),
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // Pausing sends is_playing = false
+        app.playback_status = PlaybackStatus::Paused;
+        app.sync_discord_rpc();
+        match rpc_rx.try_recv().expect("expected RPC update on pause") {
+            DiscordCommand::Update(p) => assert!(!p.is_playing),
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // Disabling setting sends Clear immediately
+        app.config.discord_rpc = false;
+        app.sync_discord_rpc();
+        assert_eq!(rpc_rx.try_recv().unwrap(), DiscordCommand::Clear);
     }
 }

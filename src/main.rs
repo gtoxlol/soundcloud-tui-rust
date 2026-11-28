@@ -3,6 +3,7 @@ mod audio;
 mod bridge;
 mod cache;
 mod config;
+mod discord;
 mod sc;
 mod theme;
 mod ui;
@@ -26,6 +27,7 @@ use crate::audio::AudioEngineHandle;
 use crate::bridge::{BridgeCommand, BridgeEngineHandle};
 use crate::cache::AppCache;
 use crate::config::{AppConfig, AppPaths};
+use crate::discord::{DISCORD_APP_ID, DiscordCommand, DiscordRpcHandle};
 use crate::sc::SoundCloudClient;
 
 #[tokio::main]
@@ -67,7 +69,9 @@ async fn main() -> Result<()> {
         }
     });
 
-    let mut app = AppState::new(paths, config, client, cache, audio, bridge, msg_tx);
+    let discord = DiscordRpcHandle::spawn(DISCORD_APP_ID.to_string());
+
+    let mut app = AppState::new(paths, config, client, cache, audio, bridge, discord, msg_tx);
     app.bootstrap();
 
     let mut terminal = ratatui::try_init()?;
@@ -79,8 +83,10 @@ async fn main() -> Result<()> {
     }));
     let run_res = run_event_loop(&mut terminal, &mut app, &mut msg_rx).await;
 
-    // Always clean up terminal and terminate any running CDP child process on exit.
+    // Always clean up terminal, clear Discord activity, and terminate any running CDP child process on exit.
+    app.discord.send(DiscordCommand::Shutdown);
     app.bridge.send(BridgeCommand::StopAndShutdown);
+    tokio::time::sleep(Duration::from_millis(40)).await;
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     let _ = ratatui::try_restore();
     run_res
@@ -964,7 +970,16 @@ mod tests {
             paths.cdp_profile_dir.clone(),
             bridge_tx,
         );
-        let mut app = AppState::new(paths, config, client, cache, audio, bridge, msg_tx);
+        let mut app = AppState::new(
+            paths,
+            config,
+            client,
+            cache,
+            audio,
+            bridge,
+            DiscordRpcHandle::noop(),
+            msg_tx,
+        );
         app.me = Some(User {
             id: 42,
             ..Default::default()
@@ -1014,7 +1029,16 @@ mod tests {
             paths.cdp_profile_dir.clone(),
             bridge_tx,
         );
-        AppState::new(paths, config, client, cache, audio, bridge, msg_tx)
+        AppState::new(
+            paths,
+            config,
+            client,
+            cache,
+            audio,
+            bridge,
+            DiscordRpcHandle::noop(),
+            msg_tx,
+        )
     }
 
     fn render_test_frame(app: &AppState) -> UiLayout {

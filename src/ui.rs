@@ -1064,6 +1064,7 @@ fn render_settings(
             "Reload theme JSON",
             Span::styled(theme_path_hint, Style::default().fg(t.text_secondary)),
         ),
+        ("Discord Rich Presence", bool_span(app.config.discord_rpc)),
         (
             "Browser login (CDP)",
             Span::styled(account_val, Style::default().fg(t.text)),

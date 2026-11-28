@@ -10,7 +10,7 @@ Lightweight pure-Rust SoundCloud Terminal UI client using SoundCloud's web `api-
 - **Toggleable DRM Browser Bridge (`9 Settings`):**
   - **OFF by default (Max Performance):** Zero browser processes ever launch; DRM-locked tracks fall back to 30s preview, opening in your default browser, or skipping (configurable).
   - **ON:** Launches a minimal Chromium CDP worker (auto-detecting Chrome, Edge, Helium, Brave) only when a DRM-only track is played, and can auto-close it when returning to non-DRM tracks.
-- **TUI (`ratatui` + `crossterm`):** Sidebar navigation, mouse click & scroll-wheel control, JSON theme presets (`theme.json`), reflected SoundCloud waveform scrubber, live spectrum meter, half-block cover art, queue & autoplay related tracks.
+- **TUI (`ratatui` + `crossterm`):** Sidebar navigation, mouse click & scroll-wheel control, JSON theme presets (`theme.json`), reflected SoundCloud waveform scrubber, live spectrum meter, half-block cover art, Discord Rich Presence (`Listening` status with artwork & progress), shuffled queue & autoplay related tracks.
 
 ## Quick Start
 ```powershell

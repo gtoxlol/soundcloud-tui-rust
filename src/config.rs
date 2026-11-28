@@ -144,6 +144,7 @@ pub struct AppConfig {
     pub show_waveform: bool,
     pub show_cover_art: bool,
     pub show_visualizer: bool,
+    pub discord_rpc: bool,
 }
 
 impl Default for AppConfig {
@@ -165,6 +166,7 @@ impl Default for AppConfig {
             show_waveform: true,
             show_cover_art: true,
             show_visualizer: true,
+            discord_rpc: true,
         }
     }
 }
