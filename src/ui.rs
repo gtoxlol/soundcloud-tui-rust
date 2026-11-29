@@ -1635,7 +1635,12 @@ fn render_modal(
             buffer,
             ..
         } => {
-            let box_rect = centered_rect(70, 28, area);
+            let mut box_rect = centered_rect(74, 34, area);
+            let min_h = 10u16.min(area.height);
+            if box_rect.height < min_h {
+                box_rect.y = area.y + area.height.saturating_sub(min_h) / 2;
+                box_rect.height = min_h;
+            }
             frame.render_widget(Clear, box_rect);
             let lines = vec![
                 Line::from(Span::styled(hint.as_str(), Style::default().fg(t.text_muted))),
@@ -1650,7 +1655,7 @@ fn render_modal(
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "[Enter] Submit   [Esc] Cancel",
+                    "[Enter] Submit   [Ctrl+V / Right-Click] Paste   [Ctrl+U] Clear   [Esc] Cancel",
                     Style::default().fg(t.text_secondary),
                 )),
             ];

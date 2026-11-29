@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod bridge;
 mod cache;
+mod clipboard;
 mod config;
 mod discord;
 mod sc;
@@ -13,8 +14,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
@@ -75,10 +77,14 @@ async fn main() -> Result<()> {
     app.bootstrap();
 
     let mut terminal = ratatui::try_init()?;
-    crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
+    crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture
+        );
         prev_hook(info);
     }));
     let run_res = run_event_loop(&mut terminal, &mut app, &mut msg_rx).await;
@@ -87,7 +93,11 @@ async fn main() -> Result<()> {
     app.discord.send(DiscordCommand::Shutdown);
     app.bridge.send(BridgeCommand::StopAndShutdown);
     tokio::time::sleep(Duration::from_millis(40)).await;
-    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture
+    );
     let _ = ratatui::try_restore();
     run_res
 }
@@ -122,6 +132,9 @@ async fn run_event_loop(
                         Event::Key(key) if key.kind == KeyEventKind::Press => {
                             handle_key(app, key);
                         }
+                        Event::Paste(text) => {
+                            handle_paste(app, &text);
+                        }
                         Event::Mouse(mouse) => {
                             let size = terminal.size().unwrap_or_default();
                             handle_mouse(app, mouse, size.width, size.height);
@@ -145,7 +158,38 @@ async fn run_event_loop(
     Ok(())
 }
 
+fn append_pasted_text(buffer: &mut String, text: &str) {
+    for ch in text.chars() {
+        if ch == '\t' {
+            buffer.push(' ');
+        } else if !ch.is_control() {
+            buffer.push(ch);
+        }
+    }
+}
+
+fn handle_paste(app: &mut AppState, text: &str) {
+    if let Some(ModalState::TextInput { ref mut buffer, .. }) = app.modal {
+        append_pasted_text(buffer, text);
+    }
+}
+
+fn paste_clipboard_into_modal(app: &mut AppState, read_clipboard: fn() -> Option<String>) {
+    match read_clipboard() {
+        Some(clip) => handle_paste(app, &clip),
+        None => app.set_toast("Clipboard is empty or has no text"),
+    }
+}
+
 fn handle_key(app: &mut AppState, key: KeyEvent) {
+    handle_key_with_clipboard(app, key, clipboard::read_text);
+}
+
+fn handle_key_with_clipboard(
+    app: &mut AppState,
+    key: KeyEvent,
+    read_clipboard: fn() -> Option<String>,
+) {
     let normalized = normalize_hotkey_code(key.code);
     if key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(normalized, KeyCode::Char('c') | KeyCode::Char('C'))
@@ -156,7 +200,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) {
 
     if app.modal.is_some() {
         // Pass raw key so free-text inputs preserve Cyrillic typing.
-        handle_modal_key(app, key);
+        handle_modal_key(app, key, read_clipboard);
         return;
     }
 
@@ -475,6 +519,16 @@ fn add_track_to_playlist(
 }
 
 fn handle_mouse(app: &mut AppState, mouse: MouseEvent, term_width: u16, term_height: u16) {
+    handle_mouse_with_clipboard(app, mouse, term_width, term_height, clipboard::read_text);
+}
+
+fn handle_mouse_with_clipboard(
+    app: &mut AppState,
+    mouse: MouseEvent,
+    term_width: u16,
+    term_height: u16,
+    read_clipboard: fn() -> Option<String>,
+) {
     let layout = effective_hitboxes(app, term_width, term_height);
 
     if let Some(ModalState::PlaylistPicker { ref mut selected, .. }) = app.modal {
@@ -495,6 +549,12 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, term_width: u16, term_hei
                 app.modal = None;
             }
             _ => {}
+        }
+        return;
+    }
+    if matches!(app.modal, Some(ModalState::TextInput { .. })) {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
+            paste_clipboard_into_modal(app, read_clipboard);
         }
         return;
     }
@@ -671,7 +731,11 @@ fn handle_enter(app: &mut AppState) {
     }
 }
 
-fn handle_modal_key(app: &mut AppState, key: KeyEvent) {
+fn handle_modal_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    read_clipboard: fn() -> Option<String>,
+) {
     let Some(modal) = app.modal.take() else {
         return;
     };
@@ -692,40 +756,75 @@ fn handle_modal_key(app: &mut AppState, key: KeyEvent) {
             hint,
             mut buffer,
             purpose,
-        } => match key.code {
-            KeyCode::Esc => {
-                app.modal = None;
-            }
-            KeyCode::Backspace => {
-                buffer.pop();
+        } => {
+            let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let has_alt = key.modifiers.contains(KeyModifiers::ALT);
+            let is_shortcut_ctrl = has_ctrl && !has_alt;
+            let is_shortcut_alt = has_alt && !has_ctrl;
+            let normalized = normalize_hotkey_code(key.code);
+            let is_paste = (is_shortcut_ctrl
+                && matches!(normalized, KeyCode::Char('v') | KeyCode::Char('V')))
+                || (key.modifiers.contains(KeyModifiers::SHIFT)
+                    && matches!(key.code, KeyCode::Insert));
+            let is_clear = is_shortcut_ctrl
+                && matches!(normalized, KeyCode::Char('u') | KeyCode::Char('U'));
+
+            if is_paste {
                 app.modal = Some(ModalState::TextInput {
                     title,
                     hint,
                     buffer,
                     purpose,
                 });
+                paste_clipboard_into_modal(app, read_clipboard);
+                return;
             }
-            KeyCode::Enter => {
-                submit_input(app, purpose, buffer);
-            }
-            KeyCode::Char(c) => {
-                buffer.push(c);
+            if is_clear || (is_shortcut_ctrl && key.code == KeyCode::Backspace) {
+                buffer.clear();
                 app.modal = Some(ModalState::TextInput {
                     title,
                     hint,
                     buffer,
                     purpose,
                 });
+                return;
             }
-            _ => {
-                app.modal = Some(ModalState::TextInput {
-                    title,
-                    hint,
-                    buffer,
-                    purpose,
-                });
+
+            match key.code {
+                KeyCode::Esc => {
+                    app.modal = None;
+                }
+                KeyCode::Backspace => {
+                    buffer.pop();
+                    app.modal = Some(ModalState::TextInput {
+                        title,
+                        hint,
+                        buffer,
+                        purpose,
+                    });
+                }
+                KeyCode::Enter => {
+                    submit_input(app, purpose, buffer);
+                }
+                KeyCode::Char(c) if !is_shortcut_ctrl && !is_shortcut_alt && !c.is_control() => {
+                    buffer.push(c);
+                    app.modal = Some(ModalState::TextInput {
+                        title,
+                        hint,
+                        buffer,
+                        purpose,
+                    });
+                }
+                _ => {
+                    app.modal = Some(ModalState::TextInput {
+                        title,
+                        hint,
+                        buffer,
+                        purpose,
+                    });
+                }
             }
-        },
+        }
         ModalState::PlaylistPicker { track, mut selected } => match normalize_hotkey_code(key.code) {
             KeyCode::Esc => {
                 app.modal = None;
@@ -1366,5 +1465,118 @@ mod tests {
         assert!(rendered.contains("∞1"), "expected repeat-one icon in player bar");
         assert!(!rendered.contains("Shuf"), "shuffle should render icon instead of text");
         assert!(!rendered.contains("Rep "), "repeat should render icon instead of text");
+    }
+
+    #[tokio::test]
+    async fn oauth_token_modal_supports_bracketed_paste_ctrl_v_russian_layout_and_right_click() {
+        let mut app = test_app("oauth_paste");
+        let fake_clip = || Some("OAuth 2-999-xyz\r\n".to_string());
+
+        // Open oauth_token modal via 'A'
+        handle_key(&mut app, KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        assert!(matches!(
+            app.modal,
+            Some(ModalState::TextInput {
+                purpose: InputPurpose::OAuthToken,
+                ..
+            })
+        ));
+
+        // 1. Ctrl+V (including Russian Ctrl+м and Shift+Insert) pastes clipboard instead of inserting 'v'/'м'
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, "OAuth 2-999-xyz"),
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Ctrl+U clears the input buffer
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, ""),
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Ctrl+м on Russian layout pastes just like Ctrl+V
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('м'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, "OAuth 2-999-xyz"),
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Bracketed paste appends cleanly without newlines
+        handle_paste(&mut app, "\r\n-extra");
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => {
+                assert_eq!(buffer, "OAuth 2-999-xyz-extra")
+            }
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Ctrl+X does not insert raw 'x' into the buffer
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => {
+                assert_eq!(buffer, "OAuth 2-999-xyz-extra")
+            }
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Shift+Insert and Right-click paste also work
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Insert, KeyModifiers::SHIFT),
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, "OAuth 2-999-xyz"),
+            _ => panic!("expected TextInput modal"),
+        }
+        handle_key_with_clipboard(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            fake_clip,
+        );
+        handle_mouse_with_clipboard(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: 10,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            },
+            100,
+            30,
+            fake_clip,
+        );
+        match app.modal {
+            Some(ModalState::TextInput { ref buffer, .. }) => assert_eq!(buffer, "OAuth 2-999-xyz"),
+            _ => panic!("expected TextInput modal"),
+        }
+
+        // Enter submits and normalizes oauth_token into config
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.modal.is_none());
+        assert_eq!(app.config.oauth_token.as_deref(), Some("2-999-xyz"));
     }
 }
